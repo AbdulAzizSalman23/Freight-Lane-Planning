@@ -1,107 +1,73 @@
-# Freight Delay Prediction
+# Freight lane planning: what can a synthetic trucking dataset actually predict?
 
-## Project Goal
-The goal of this project is to analyze freight logistics data and build a predictive model that can identify shipments that are likely to be delayed. The project demonstrates how machine learning and data analysis can be applied to logistics operations to improve delivery reliability and operational planning.
+> **Synthetic data.** Every result in this repository describes a *simulated* trucking operation (the Kaggle
+> "Logistics Operations Database"), not real-world freight performance.
 
-## Problem Statement
-Freight transportation is a critical part of supply chain operations, yet delivery delays frequently occur due to operational inefficiencies such as excessive idle time, long detention periods, or scheduling issues.
+## In one paragraph
 
-This project analyzes historical shipment data including trip details, delivery events, and operational metrics to understand the key factors contributing to delivery delays and to build models that predict delay risk.
+I started from the obvious question, "can we predict which deliveries will be late?", and tested it with a leakage-free,
+chronological evaluation. **At dispatch time, delay is not predictable in this dataset (test ROC-AUC 0.500, 95% CI 0.492 to 0.509).**
+The generator draws delay as an independent uniform random number, so there is nothing to learn. The project therefore
+asks the questions the data *can* answer: calibrated ETA intervals, buffers for on-time targets, a pre-dispatch quote model
+validated over time, and a data-quality audit.
 
-## Dataset Overview
-The project integrates multiple logistics datasets:
+## Key results (from `results/report.md`, one run on the full dataset)
 
-+ Loads dataset – shipment level information  
-+ Trips dataset – trip performance metrics  
-+ Delivery events dataset – scheduled and actual delivery timestamps  
+| Question | Result | How to read it |
+|---|---|---|
+| Is delay predictable at dispatch? | AUC 0.500 (logistic) and 0.500 (gradient boosting); every 95% block-bootstrap CI contains 0.5; accuracy 55.4% = majority baseline | No signal. Same at delay thresholds of 0, 0.5, 1, 2 and 3 h |
+| Do post-trip columns help (diagnostic only)? | AUC 0.505 (0.496 to 0.511) and 0.501 | No, so the null is not a feature-selection problem |
+| Is the delay distribution what the generator says? | KS vs uniform(-3, 6 h): p = 0.41; generator line 463 draws `uniform(-3, 6)` | Consistent with the source code; a large p-value is not proof |
+| Is the delivery schedule usable? | Scheduled delivery = actual pickup + realised duration for 100.0% of trips | The schedule already contains the realised drive time, so it is not a dispatch-time quantity |
+| ETA with 90% intervals | Test coverage 90.1%; weekly minimum 86.4%; mean width 6.4 h (about 26% of predicted duration); MAE 1.69 h | Calibrated on the test period (empirical, no guarantee). Gradient boosting is no better than a distance-only baseline (interval score ratio 1.001) |
+| Buffer for an on-time target | 80% needs 4.23 h, 90% needs 5.12 h, 95% needs 5.56 h, 99% needs 5.92 h (test on-time rates 80.5%, 90.1%, 95.1%, 99.1%) | Restates the uniform delay distribution; a demonstration of the method |
+| Pre-dispatch quote model (contribution after fuel per quoted mile) | MAE 0.355 (global mean), 0.169 (lane mean), 0.166 (gradient boosting) USD/mile; 5-fold rolling-origin MAE 0.166 ± 0.001 | Lane rate card explains almost everything; the gradient-boosting gain over the lane mean is tiny |
+| Lane ranking | 58 lanes; first-half vs second-half Spearman 0.999 | Expected, because lane rates are fixed in the routes table. A sanity check, not a discovery |
 
-These datasets are merged using **load_id** and **trip_id** to construct a comprehensive operational dataset.
+## Method
 
-## Tools & Technologies Used
-+ Python  
-+ Pandas  
-+ NumPy  
-+ Matplotlib  
-+ Seaborn  
-+ Scikit-learn  
-+ Jupyter Notebook  
+- **Chronological splits by whole dispatch dates** (60/20/20): train 2022-01-01 to 2023-10-19, calibration to 2024-05-25, test to 2024-12-31. The script stops if the date ranges overlap.
+- **No leakage.** Features are limited to quote/booking-time fields (`FEATURE_AVAILABILITY` in the code and section 5 of the report). Encoders, imputers and scalers are fitted on training rows only (`OneHotEncoder(handle_unknown="ignore")` inside a scikit-learn pipeline). The fuel price is a 30-day trailing mean lagged one day with no back-fill.
+- **Pre-dispatch quote target.** Expected contribution after fuel per quoted mile = (revenue + fuel surcharge) / quoted miles - trailing fuel price / expected MPG. It uses no realised distance or fuel use.
+- **Honest uncertainty.** Non-circular block bootstrap for AUC intervals (block = about one week of trips, with a sensitivity table), time-aware permutation tests, split-conformal-style intervals reported as *empirical* coverage.
+- **Data audit.** Duplicates, orphaned references, join losses, missing values, invalid numbers, date ordering, fuel records, categories, and a check of the generator's own source lines.
 
-## Data Processing & Feature Engineering
-Several features were engineered to improve analysis and predictive modeling:
+## Data-quality findings
 
-Time-based features:
-+ Scheduled hour  
-+ Day of week  
-+ Month  
-+ Weekend indicator  
+- No duplicate keys, no orphaned references, no rows lost in any join (85,410 trips).
+- About 2% of trips have no driver, truck or trailer.
+- **0.6% of trips record delivery before pickup** (0.2% for scheduled times). They are concentrated entirely in the shortest-distance quartile of routes (2.2% of those trips; 0.0% in the other three quartiles). The generator draws pickup and delivery times independently (lines 460 and 463), which orders them impossibly when the drive time is short. These trips are kept and reported, not hidden.
+- Fuel purchases are not tied to trip fuel use (correlation 0.001), so fuel cost uses a purchase-price proxy: the trailing 30-day average price.
 
-Operational features:
-+ Revenue per mile  
-+ Calculated fuel efficiency (MPG)  
-+ Idle time ratio  
-+ Distance buckets  
-+ Detention time buckets  
+## Limitations
 
-The project also calculates **delivery delay hours** by comparing scheduled and actual delivery timestamps.
+- Synthetic data: nothing here transfers directly to real freight.
+- Contribution after fuel is **not profit**: driver pay, maintenance, insurance and overhead are excluded.
+- Interval, buffer and AUC-interval figures are empirical results on one test period, not guarantees.
+- Association tests use all trips and are exploratory.
+- The best dispatch-time model is picked on test AUC among two candidates.
 
-## Exploratory Data Analysis
-EDA was conducted to understand patterns contributing to delivery delays, including:
+## Run it
 
-+ Delay distribution across trips  
-+ Delay probability by distance bucket  
-+ Delay probability by idle time ratio  
-+ Delay probability by detention time  
-+ Correlation analysis between operational variables and delay time  
+```bash
+pip install -r requirements.txt
+# 1. Download the CSVs from https://www.kaggle.com/datasets/yogape/logistics-operations-database into data/
+#    needed: loads, trips, delivery_events, routes, fuel_purchases, facilities
+#    optional (extra reference checks): drivers, trucks, trailers
+# 2. Optional: put the generator script (github.com/Xyxtvs/logistics-operations-dataset) next to the project
+python freight_lane_planning.py --data-dir data --out results --generator-script data_gen.py
+python -m pytest tests -q
+```
 
-## Machine Learning Models
-Two classification models were implemented to predict delayed deliveries.
+Add `--quick` for a fast smoke run. Outputs: `results/report.md`, `results.json`, `data_quality_raw.json` and three figures.
 
-### Logistic Regression
-+ Features were scaled using **StandardScaler**  
-+ Model trained to classify delayed vs on-time shipments  
+## Figures
 
-### Random Forest Classifier
-+ Used to capture nonlinear relationships between operational features and delays  
-+ Feature importance analysis was conducted to identify the most influential predictors  
+![Delay](docs/fig_delay.png)
+![ETA](docs/fig_eta.png)
+![Lanes](docs/fig_lanes.png)
 
-## Key Insights
-The analysis revealed several operational patterns contributing to delays:
+## Data and attribution
 
-+ Higher **detention time** significantly increases the probability of delay  
-+ Trips with higher **idle ratios** tend to experience operational inefficiencies  
-+ Longer distance trips show varying delay patterns depending on operational factors  
-+ Certain operational features strongly influence delay prediction  
-
-## Operational Analytics Extensions
-Additional analytical components were developed to simulate real-world logistics analytics systems.
-
-### Route Risk Scoring
-Routes were analyzed based on historical delay rates and categorized into:
-
-+ Low Risk  
-+ Medium Risk  
-+ High Risk  
-
-This allows logistics planners to identify routes with higher delay probability.
-
-### Driver Performance Ranking
-Driver performance was evaluated based on:
-
-+ Number of trips completed  
-+ Average delay rate  
-+ Average idle time  
-
-Drivers were ranked using a performance score to identify operational efficiency.
-
-### Logistics KPI Dashboard
-Key operational metrics were calculated and visualized:
-
-+ Total number of trips  
-+ Overall delay rate  
-+ Average trip distance  
-+ Average detention time  
-
-These metrics help provide a quick overview of logistics system performance.
-
-## Business Impact
-The project demonstrates how predictive analytics can help logistics organizations proactively manage delivery operations. By identifying high-risk routes, inefficient driver patterns, and operational bottlenecks, companies can improve planning, reduce delays, and enhance overall supply chain efficiency.
+Dataset: "Logistics Operations Database" on Kaggle (yogape). Generator: github.com/Xyxtvs/logistics-operations-dataset.
+Data files are not included in this repository; follow the dataset's licence on Kaggle.
