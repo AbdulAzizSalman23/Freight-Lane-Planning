@@ -5,8 +5,8 @@
 
 ## In one paragraph
 
-I started from the obvious question, "can we predict which deliveries will be late?", and tested it with a leakage-free,
-chronological evaluation. **At dispatch time, delay is not predictable in this dataset (test ROC-AUC 0.500, 95% CI 0.492 to 0.509).**
+I started from the obvious question, "can we predict which deliveries will be late?", and tested it with a chronological
+evaluation that uses only dispatch-time features. **At dispatch time, delay is not predictable in this dataset (test ROC-AUC 0.500, 95% CI 0.492 to 0.509).**
 The generator draws delay as an independent uniform random number, so there is nothing to learn. The project therefore
 asks the questions the data *can* answer: calibrated ETA intervals, buffers for on-time targets, a pre-dispatch quote model
 validated over time, and a data-quality audit.
@@ -27,7 +27,7 @@ validated over time, and a data-quality audit.
 ## Method
 
 - **Chronological splits by whole dispatch dates** (60/20/20): train 2022-01-01 to 2023-10-19, calibration to 2024-05-25, test to 2024-12-31. The script stops if the date ranges overlap.
-- **No leakage.** Features are limited to quote/booking-time fields (`FEATURE_AVAILABILITY` in the code and section 5 of the report). Encoders, imputers and scalers are fitted on training rows only (`OneHotEncoder(handle_unknown="ignore")` inside a scikit-learn pipeline). The fuel price is a 30-day trailing mean lagged one day with no back-fill.
+- **No feature leakage.** Features are limited to quote/booking-time fields (`FEATURE_AVAILABILITY` in the code and section 5 of the report). Encoders, imputers and scalers are fitted on training rows only (`OneHotEncoder(handle_unknown="ignore")` inside a scikit-learn pipeline). The fuel price is a 30-day trailing mean lagged one day with no back-fill.
 - **Pre-dispatch quote target.** Expected contribution after fuel per quoted mile = (revenue + fuel surcharge) / quoted miles - trailing fuel price / expected MPG. It uses no realised distance or fuel use.
 - **Honest uncertainty.** Non-circular block bootstrap for AUC intervals (block = about one week of trips, with a sensitivity table), time-aware permutation tests, split-conformal-style intervals reported as *empirical* coverage.
 - **Data audit.** Duplicates, orphaned references, join losses, missing values, invalid numbers, date ordering, fuel records, categories, and a check of the generator's own source lines.
@@ -45,7 +45,7 @@ validated over time, and a data-quality audit.
 - Contribution after fuel is **not profit**: driver pay, maintenance, insurance and overhead are excluded.
 - Interval, buffer and AUC-interval figures are empirical results on one test period, not guarantees.
 - Association tests use all trips and are exploratory.
-- The best dispatch-time model is picked on test AUC among two candidates.
+- The dispatch-time model is selected on the calibration period (ROC-AUC); the test AUC is reported once, for the selected model. (An earlier version chose between the two candidates on test AUC; both scored 0.500, so no reported figure changed.)
 
 ## Run it
 

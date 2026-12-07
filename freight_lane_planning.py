@@ -593,12 +593,33 @@ def audit_delay(df: pd.DataFrame, idx, cfg: Config) -> dict:
             v["auc_ci_contains_0.5"] = None if ci is None or v["roc_auc"] is None else bool(ci[0] <= 0.5 <= ci[1])
             res["models"][f"{fs} + {k}"] = v
     aucs = {k: v["roc_auc"] for k, v in res["models"].items() if v["roc_auc"] is not None}
-    for tag, prefix in [("best_auc_dispatch_features_only", "dispatch_time_features"),
-                        ("best_auc_with_post_trip_features", "with_post_trip_leaky_features")]:
+    for tag, prefix in [("best_auc_with_post_trip_features", "with_post_trip_leaky_features")]:
         vals = [v for k, v in aucs.items() if k.startswith(prefix)]
         res[tag] = max(vals) if vals else None
-    dispatch_aucs = {k: v for k, v in aucs.items() if k.startswith("dispatch_time_features")}
-    res["best_dispatch_model"] = max(dispatch_aucs, key=dispatch_aucs.get) if dispatch_aucs else None
+    # Model selection uses the calibration period only; the test AUC of the selected model is then
+    # reported once. (Earlier versions chose the model by test AUC, which is not independent.)
+    cal_aucs: dict = {}
+    if len(ca) >= MIN_CALIB and len(np.unique(y[tr])) == 2 and len(np.unique(y[ca])) == 2:
+        Xc = clean_frame(df, DISPATCH_NUM, CATEGORICAL)
+        for name, model in make_classifiers(cfg.seed, DISPATCH_NUM, CATEGORICAL).items():
+            model.fit(Xc.iloc[tr], y[tr])
+            a_cal = safe_auc(y[ca], model.predict_proba(Xc.iloc[ca])[:, 1])
+            if a_cal is not None:
+                cal_aucs[f"dispatch_time_features + {name}"] = a_cal
+    res["calibration_auc_dispatch_models"] = cal_aucs
+    dispatch_test = {k: v for k, v in aucs.items() if k.startswith("dispatch_time_features")}
+    if cal_aucs:
+        selected = max(cal_aucs, key=cal_aucs.get)
+        res["model_selection_basis"] = "calibration-period ROC-AUC"
+    elif dispatch_test:
+        selected = sorted(dispatch_test)[0]
+        res["model_selection_basis"] = "first model by name (calibration AUC unavailable)"
+    else:
+        selected = None
+        res["model_selection_basis"] = None
+    res["selected_dispatch_model"] = selected
+    res["best_dispatch_model"] = selected  # kept for older readers of results.json
+    res["best_auc_dispatch_features_only"] = dispatch_test.get(selected) if selected else None
 
     # --- Sensitivity to the delay threshold (dispatch features only) ---------
     sens = []
@@ -1246,8 +1267,9 @@ def write_report(R: dict, path: Path):
             f"(n={cd['test']['n']:,}).",
             f"- Baseline: always predict the training-period majority class ({a['majority_class_from_training']}); "
             f"test accuracy {pct(a['majority_baseline_test_accuracy'])}.",
-            f"- Best dispatch-time model on the test period: {a.get('best_dispatch_model')}, ROC-AUC "
-            f"{num(a['best_auc_dispatch_features_only'])} (selected on test AUC among two candidates). "
+            f"- Dispatch-time model selected on the calibration period: {a.get('selected_dispatch_model')} "
+            f"(basis: {a.get('model_selection_basis')}); its test ROC-AUC is "
+            f"{num(a['best_auc_dispatch_features_only'])}, evaluated once. "
             "Models using post-trip information are shown separately as a diagnostic.", "",
             "### Delay distribution (exploratory)"]
         ks = dd.get("ks_all_trips")

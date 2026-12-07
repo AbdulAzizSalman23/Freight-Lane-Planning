@@ -206,3 +206,28 @@ def test_parametric_bootstrap_ks_accepts_uniform_and_rejects_normal():
     bad = f.ks_uniform_estimated_endpoints(np.clip(rng.normal(1.5, 1.2, 3000), -3, 6), 200, 0)
     assert ok["p_value"] > 0.01 and bad["p_value"] < 0.01
     assert f.ks_uniform_estimated_endpoints(np.ones(100), 50, 0) is None
+
+
+def test_dispatch_model_is_selected_on_calibration_not_test():
+    """The reported dispatch-time model must be the calibration-AUC winner, whatever the test AUCs are."""
+    rng = np.random.default_rng(1)
+    t = _tiny_tables(3000)
+    n = len(t["trips"])
+    ev = t["events"].copy().reset_index(drop=True)
+    m = (ev.event_type == "Delivery").to_numpy()
+    delay = pd.to_timedelta(np.round(rng.uniform(-3, 6, m.sum()) * 3600).astype("int64"), unit="s")
+    ev["actual_datetime"] = ev["actual_datetime"].astype("datetime64[s]")
+    ev.loc[m, "actual_datetime"] = (ev.loc[m, "scheduled_datetime"].to_numpy().astype("datetime64[s]")
+                                    + delay.to_numpy().astype("timedelta64[s]"))
+    t["events"] = ev
+    t["trips"]["actual_distance_miles"] = rng.integers(100, 900, n)
+    t["trips"]["idle_time_hours"] = rng.uniform(0, 3, n)
+    df, _ = f.build_trip_table(t)
+    df = f.add_fuel_price(df, t["fuel"])
+    idx, _ = f.chrono_split(df)
+    cfg = f.Config(seed=42, n_boot=50, n_perm=50, delay_bounds=(-3, 6), detention_bounds=(0, 300), generator_script=None)
+    r = f.audit_delay(df, idx, cfg)
+    cal = r["calibration_auc_dispatch_models"]
+    assert r["model_selection_basis"] == "calibration-period ROC-AUC"
+    assert r["selected_dispatch_model"] == max(cal, key=cal.get)
+    assert r["best_auc_dispatch_features_only"] == r["models"][r["selected_dispatch_model"]]["roc_auc"]
